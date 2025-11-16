@@ -1,0 +1,361 @@
+<!DOCTYPE html>
+<html lang="hi">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>HELP.COM - Kaam Ke Liye Sahayta</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap" rel="stylesheet">
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #f8f7f4;
+        }
+        .card {
+            background-color: white;
+            border-radius: 12px;
+            box-shadow: 0 4px 6px rgba(0, 0, 0, 0.05);
+            padding: 20px;
+        }
+        .btn-primary {
+            background-color: #4f46e5;
+            transition: background-color 0.2s;
+        }
+        .btn-primary:hover {
+            background-color: #4338ca;
+        }
+        .helper-status-available {
+            color: #10b981; /* Green */
+            background-color: #ecfdf5;
+        }
+        .helper-status-booked {
+            color: #ef4444; /* Red */
+            background-color: #fef2f2;
+        }
+    </style>
+    <!-- Firebase SDKs -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged, setPersistence, browserSessionPersistence } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, addDoc, setDoc, updateDoc, onSnapshot, collection, query, orderBy, where, serverTimestamp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        import { setLogLevel } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        setLogLevel('Debug');
+
+        let db;
+        let auth;
+        let userId;
+        let allHelpers = []; // Sabhi helpers ko store karne ke liye
+
+        // Global variables provided by the environment
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+        const firebaseConfig = JSON.parse(typeof __firebase_config !== 'undefined' ? __firebase_config : '{}');
+        const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+
+        // Initialize Firebase
+        const app = initializeApp(firebaseConfig);
+        db = getFirestore(app);
+        auth = getAuth(app);
+
+        // --- Database Path Configuration (Public Data) ---
+        const getHelpersCollectionRef = () => collection(db, `artifacts/${appId}/public/data/helpers`);
+
+        const showMessage = (message, isError = false) => {
+            const container = document.getElementById('message-container');
+            container.textContent = message;
+            container.className = `p-3 mb-4 text-sm font-medium rounded-lg ${isError ? 'bg-red-100 text-red-700' : 'bg-green-100 text-green-700'} text-center`;
+            container.classList.remove('hidden');
+            setTimeout(() => {
+                container.classList.add('hidden');
+            }, 5000);
+        };
+
+        // --- Authentication and Setup ---
+        const initAuth = async () => {
+            try {
+                await setPersistence(auth, browserSessionPersistence);
+                if (initialAuthToken) {
+                    await signInWithCustomToken(auth, initialAuthToken);
+                    console.log("Custom token se sign-in safal.");
+                } else {
+                    await signInAnonymously(auth);
+                    console.log("Anonymously sign-in safal.");
+                }
+            } catch (error) {
+                console.error("Auth mein samasya:", error);
+                showMessage(`Authentication mein galti: ${error.message}`, true);
+            }
+        };
+
+        onAuthStateChanged(auth, (user) => {
+            if (user) {
+                userId = user.uid;
+                document.getElementById('user-id-display').textContent = userId;
+                console.log("User ID set:", userId);
+                setupRealtimeListener();
+            } else {
+                console.log("Koi user sign-in nahi hai. Auth shuru kiya ja raha hai.");
+            }
+        });
+
+        // --- Helper Management Functions ---
+        
+        // Filter aur Render karne ka naya function
+        const filterAndRender = () => {
+            const filterValue = document.getElementById('service-filter').value.toLowerCase();
+            const searchInput = document.getElementById('search-input').value.toLowerCase();
+            
+            let filteredHelpers = allHelpers.filter(helper => {
+                // Category Filter (check if helper service contains the selected filter value)
+                const matchesCategory = !filterValue || helper.service.toLowerCase().includes(filterValue);
+                
+                // Search Filter (check if name or service contains the search input)
+                const matchesSearch = !searchInput || helper.name.toLowerCase().includes(searchInput) || helper.service.toLowerCase().includes(searchInput);
+                
+                return matchesCategory && matchesSearch;
+            });
+            
+            renderHelpers(filteredHelpers); // Filtered list ko render karein
+        };
+
+
+        const renderHelpers = (helpersToRender) => {
+            const container = document.getElementById('helper-list-container');
+            container.innerHTML = ''; // Purana content hatayein
+            
+            const helpers = helpersToRender;
+
+            if (helpers.length === 0) {
+                container.innerHTML = '<p class="text-center text-gray-500 italic p-4">Aapke chune hue filter ke liye koi helper uplabdh nahi hai.</p>';
+                return;
+            }
+
+            helpers.forEach(helper => {
+                const isAvailable = helper.status === 'available';
+                const statusClass = isAvailable ? 'helper-status-available' : 'helper-status-booked';
+                const buttonText = isAvailable ? 'Book Karein' : 'Booked';
+
+                // Check if the current user is the helper themselves
+                const isMyListing = helper.userId === userId;
+
+                const helperCard = document.createElement('div');
+                helperCard.className = 'card mb-4 flex flex-col sm:flex-row justify-between items-center';
+                helperCard.innerHTML = `
+                    <div class="flex-grow w-full sm:w-auto mb-3 sm:mb-0">
+                        <p class="text-xl font-bold text-gray-800">${helper.name}</p>
+                        <p class="text-lg text-indigo-600 font-semibold">${helper.service}</p>
+                        <p class="text-sm text-gray-600">Rate: ₹${helper.rate}/hr</p>
+                        <p class="text-xs text-gray-400 mt-1">Helper ID: <span class="break-all">${helper.userId}</span></p>
+                    </div>
+                    <div class="flex flex-col items-center sm:items-end space-y-2">
+                        <span class="px-3 py-1 text-xs font-semibold rounded-full ${statusClass}">
+                            ${isAvailable ? 'Uplabdh' : 'Booked'}
+                        </span>
+                        <button id="book-btn-${helper.id}" data-id="${helper.id}" data-status="${helper.status}"
+                            class="w-full sm:w-auto px-4 py-2 text-white font-semibold rounded-lg shadow-md ${isAvailable ? 'btn-primary' : 'bg-gray-400 cursor-not-allowed'}"
+                            ${isAvailable && !isMyListing ? '' : 'disabled'}>
+                            ${isMyListing ? 'Aapki Listing' : buttonText}
+                        </button>
+                    </div>
+                `;
+                container.appendChild(helperCard);
+
+                // Add event listener to the book button
+                const bookBtn = document.getElementById(`book-btn-${helper.id}`);
+                if (bookBtn && isAvailable && !isMyListing) {
+                    bookBtn.addEventListener('click', () => bookHelper(helper.id, helper.name));
+                }
+            });
+        };
+
+        const setupRealtimeListener = () => {
+            if (!userId) {
+                console.warn("User ID uplabdh nahi, listener shuru nahi kiya ja sakta.");
+                return;
+            }
+
+            const helpersRef = getHelpersCollectionRef();
+            const q = query(helpersRef);
+
+            onSnapshot(q, (querySnapshot) => {
+                const helpers = [];
+                querySnapshot.forEach((doc) => {
+                    helpers.push({ id: doc.id, ...doc.data() });
+                });
+
+                // 1. Store the full list in global variable
+                allHelpers = helpers;
+
+                // 2. Sort the full list: Available first, then booked
+                allHelpers.sort((a, b) => {
+                    if (a.status === 'available' && b.status !== 'available') return -1;
+                    if (a.status !== 'available' && b.status === 'available') return 1;
+                    return 0;
+                });
+
+                // 3. Filter aur Render karein (initial render)
+                filterAndRender();
+            }, (error) => {
+                console.error("Realtime data fetch mein galti:", error);
+                showMessage("Data load karne mein samasya aayi.", true);
+            });
+        };
+
+        const registerHelper = async (e) => {
+            e.preventDefault();
+            const name = document.getElementById('helper-name').value.trim();
+            const service = document.getElementById('helper-service').value.trim();
+            const rate = parseInt(document.getElementById('helper-rate').value.trim(), 10);
+
+            if (!name || !service || isNaN(rate) || rate <= 0) {
+                showMessage("Kripya sabhi jaankari sahi se bharein.", true);
+                return;
+            }
+
+            const newHelper = {
+                name: name,
+                service: service,
+                rate: rate,
+                userId: userId, // User who is registering as helper
+                status: 'available', // Default status
+                timestamp: serverTimestamp()
+            };
+
+            try {
+                await addDoc(getHelpersCollectionRef(), newHelper);
+                showMessage("Aapki helper listing safaltapoorvak jod di gayi hai!");
+                document.getElementById('register-form').reset();
+            } catch (error) {
+                console.error("Helper register mein galti:", error);
+                showMessage(`Register karne mein samasya: ${error.message}`, true);
+            }
+        };
+
+        const bookHelper = async (helperId, helperName) => {
+            // Confirm dialog replacement using a temporary message
+            const confirmation = window.confirm(`Kya aap ${helperName} ko book karna chahte hain?`);
+            if (!confirmation) return;
+
+            try {
+                const helperDocRef = doc(db, `artifacts/${appId}/public/data/helpers`, helperId);
+
+                // Update the status to 'booked' and record who booked it
+                await updateDoc(helperDocRef, {
+                    status: 'booked',
+                    bookedByUserId: userId,
+                    bookedAt: serverTimestamp()
+                });
+                showMessage(`${helperName} ko safaltapoorvak book kar liya gaya hai!`);
+            } catch (error) {
+                console.error("Helper book karne mein galti:", error);
+                showMessage(`Booking mein samasya: ${error.message}`, true);
+            }
+        };
+
+
+        // --- Event Listeners ---
+        window.onload = () => {
+            document.getElementById('register-form').addEventListener('submit', registerHelper);
+            
+            // Naye Filter aur Search par event listeners jodein
+            document.getElementById('service-filter').addEventListener('change', filterAndRender);
+            document.getElementById('search-input').addEventListener('input', filterAndRender);
+
+            initAuth();
+        };
+
+    </script>
+
+    <link rel="manifest" href="/manifest.json">
+    <meta name="theme-color" content="#4f46e5">
+    <script>
+        if ('serviceWorker' in navigator) {
+            window.addEventListener('load', function() {
+                navigator.serviceWorker.register('/service-worker.js').then(function(registration) {
+                    console.log('ServiceWorker registration successful with scope: ', registration.scope);
+                }, function(err) {
+                    console.log('ServiceWorker registration failed: ', err);
+                });
+            });
+        }
+    </script>
+</head>
+<body class="p-4 sm:p-8 min-h-screen">
+
+    <div class="max-w-4xl mx-auto">
+        <header class="text-center mb-8">
+            <h1 class="text-4xl font-extrabold text-gray-900 mb-2">👋 HELP.COM</h1>
+            <p class="text-gray-600 text-lg">Kaam ke liye helpers ko book karein aur khud register karein!</p>
+            <p class="mt-3 text-sm text-gray-500 p-2 bg-gray-100 rounded-md shadow-inner">
+                Aapki User ID: <span id="user-id-display" class="font-mono font-semibold text-indigo-700 break-all">Loading...</span>
+                <!-- User ID is shown for multi-user coordination (required by instructions) -->
+            </p>
+        </header>
+
+        <!-- Message Container -->
+        <div id="message-container" class="hidden"></div>
+
+        <!-- Section 1: Register as a Helper -->
+        <section class="card mb-8">
+            <h2 class="text-2xl font-bold text-gray-800 border-b pb-2 mb-4">Helper ke Roop Mein Register Karein</h2>
+            <form id="register-form" class="space-y-4">
+                <div>
+                    <label for="helper-name" class="block text-sm font-medium text-gray-700">Aapka Naam</label>
+                    <input type="text" id="helper-name" required placeholder="Udaharan: Ravi Kumar"
+                           class="mt-1 block w-full rounded-md border-gray-300 shadow-sm p-3 border focus:border-indigo-500 focus:ring-indigo-500">
+                </div>
+                <div>
+                    <!-- Service Input - User can type any service, but we suggest common ones -->
+                    <label for="helper-service" class="block text-sm font-medium text-gray-700">Kaunsa Kaam karte Hain (Service)</label>
+                    <input type="text" id="helper-service" required placeholder="Udaharan: Electrician, Plumber, House Cleaning"
+                           class="mt-1 block w-full rounded-md border-gray-300 shadow-sm p-3 border focus:border-indigo-500 focus:ring-indigo-500">
+                </div>
+                <div>
+                    <label for="helper-rate" class="block text-sm font-medium text-gray-700">Prati Ghanta Rate (₹)</label>
+                    <input type="number" id="helper-rate" required min="1" placeholder="Udaharan: 300"
+                           class="mt-1 block w-full rounded-md border-gray-300 shadow-sm p-3 border focus:border-indigo-500 focus:ring-indigo-500">
+                </div>
+                <button type="submit" class="w-full btn-primary text-white py-3 rounded-lg font-semibold shadow-lg hover:shadow-xl transition duration-300">
+                    Register Karein aur List Dikhaayein
+                </button>
+            </form>
+        </section>
+
+        <!-- Section 2: List of Available Helpers -->
+        <section class="mb-8">
+            <h2 class="text-2xl font-bold text-gray-800 border-b pb-2 mb-4">Uplabdh Helpers</h2>
+            
+            <!-- NEW: Category Filter and Search -->
+            <div class="mb-4 card p-4 flex flex-col sm:flex-row space-y-3 sm:space-y-0 sm:space-x-4 items-end">
+                <div class="flex-grow w-full">
+                    <label for="service-filter" class="block text-sm font-medium text-gray-700">Service Filter</label>
+                    <select id="service-filter" class="mt-1 block w-full rounded-md border-gray-300 shadow-sm p-3 border focus:border-indigo-500 focus:ring-indigo-500">
+                        <option value="">-- Sabhi Services --</option>
+                        <option value="plumber">Plumber</option>
+                        <option value="painter">Painter</option>
+                        <option value="house cleaning">House Cleaning</option>
+                        <option value="loading and unloading">Loading and Unloading</option>
+                        <option value="electrician">Electrician</option>
+                        <option value="cook">Cook</option>
+                        <option value="gardener">Gardener</option>
+                    </select>
+                </div>
+                <div class="flex-grow w-full">
+                    <label for="search-input" class="block text-sm font-medium text-gray-700">Search by Name/Service</label>
+                    <input type="text" id="search-input" placeholder="Naam ya Service search karein..."
+                           class="mt-1 block w-full rounded-md border-gray-300 shadow-sm p-3 border focus:border-indigo-500 focus:ring-indigo-500">
+                </div>
+            </div>
+            
+            <div id="helper-list-container">
+                <p class="text-center text-gray-500 p-4">Helpers ki list load ho rahi hai...</p>
+            </div>
+        </section>
+
+        <footer class="text-center text-gray-500 text-sm mt-10">
+            <p>© 2025 HELP.COM. Real-time data ke liye Firestore ka upyog.</p>
+        </footer>
+    </div>
+
+</body>
+</html>
